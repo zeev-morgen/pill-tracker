@@ -37,6 +37,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .notifier import NotificationDispatcher
+from . import dashboard
 from .dashboard import router as dashboard_router
 from .version import build_info
 
@@ -176,10 +177,22 @@ def create_webhook_app(
     async def health():
         # Also the uptime-ping target, so it stays cheap and public. The build
         # fields make it possible to confirm which revision is deployed.
-        return {
+        body = {
             "status": "running",
             "utc": datetime.now(timezone.utc).isoformat(),
             **build_info(),
         }
+        # "running" describes this web server, which answers perfectly well
+        # while the Telegram bot sits deaf beside it — so a green uptime ping
+        # proved nothing about the half the user actually talks to. Two safe
+        # fields, no error text: this route is public.
+        bot = dashboard.get_telegram_bot()
+        if bot is not None:
+            state = bot.status()
+            body["telegram"] = {
+                "polling": state["polling"],
+                "seconds_since_last_poll": state["seconds_since_last_poll"],
+            }
+        return body
 
     return app

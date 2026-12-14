@@ -153,6 +153,37 @@ def _plain(text: str) -> str:
     return _MD_UNSAFE_RE.sub("", str(text or "")).strip()
 
 
+def _redact_token(text: str, token: str) -> str:
+    """The bot token out of a message that may carry it.
+
+    Every API URL here embeds the token, and a requests exception quotes the
+    URL it failed on — so an unredacted error string is a credential, and this
+    one is reported by an endpoint and logged.
+    """
+    text = str(text or "")
+    if token:
+        text = text.replace(token, "<token>")
+        # The numeric prefix alone identifies the bot and is enough to pair
+        # with a leaked secret, so the whole thing goes.
+        head = token.split(":")[0]
+        if head and len(head) >= 6:
+            text = text.replace(head, "<token>")
+    return text
+
+
+def _api_reason(response) -> str:
+    """Telegram's own explanation for a rejected call, which is usually exact.
+
+    "Conflict: terminated by other getUpdates request" is the whole diagnosis
+    of a bot that has gone quiet, and it arrives in the body of the 409.
+    """
+    try:
+        payload = response.json()
+        return str(payload.get("description") or payload)[:200]
+    except Exception:                                  # noqa: BLE001
+        return (getattr(response, "text", "") or "")[:200]
+
+
 def _as_id(raw):
     """A rule id from a callback payload: int where it is one, else the text.
 
@@ -281,6 +312,16 @@ class TelegramCommandBot:
         #: out of a sentence is confirmed before it is stored, and a button
         #: cannot carry a rule, so it waits here for the yes.
         self._parsed: Dict[int, tuple] = {}
+        #: Polling health. A bot that has stopped receiving updates looks
+        #: exactly like a quiet chat, and used to leave no trace at all: a 409
+        #: or a revoked token returned an empty list without a log line, and
+        #: the exception path logged at DEBUG, which the default INFO level
+        #: filters out. These three fields are what answers "is it alive?".
+        self._token = bot_token
+        self._last_poll_ok: Optional[float] = None
+        self._last_poll_error = ""
+        self._poll_failures = 0
+        self._last_failure_log = 0.0
         self._offset             = 0
 
     @property
@@ -294,6 +335,11 @@ class TelegramCommandBot:
 
     # ── Polling loop ──────────────────────────────────────────────────────────
 
+    #: A failing poll repeats every two seconds, so it is logged on the first
+    #: failure and then at this interval — often enough to see in a log, rarely
+    #: enough not to bury everything else in it.
+    FAILURE_LOG_INTERVAL = 300.0
+
     async def poll_loop(self) -> None:
         logger.info("Telegram command bot polling started")
         while True:
@@ -306,8 +352,43 @@ class TelegramCommandBot:
                     elif "callback_query" in upd:
                         asyncio.create_task(self._handle_callback(upd["callback_query"]))
             except Exception as exc:
-                logger.debug("Bot poll error: %s", exc)
+                self._note_poll_failure(f"{exc.__class__.__name__}: {exc}")
             await asyncio.sleep(2)
+
+    def _note_poll_failure(self, detail: str) -> None:
+        """Record a failed poll, and say so in the log where it matters.
+
+        At DEBUG, as this was, a bot that had stopped receiving anything —
+        a revoked token, a second instance stealing the updates — produced a
+        completely silent log on the default INFO level.
+        """
+        self._last_poll_error = _redact_token(detail, self._token)
+        self._poll_failures += 1
+        now = time.monotonic()
+        if self._poll_failures == 1 or now - self._last_failure_log >= self.FAILURE_LOG_INTERVAL:
+            self._last_failure_log = now
+            logger.warning(
+                "Telegram polling failing (%d in a row): %s",
+                self._poll_failures, self._last_poll_error,
+            )
+
+    def status(self) -> dict:
+        """Whether the bot is actually receiving updates, and why not if not.
+
+        ``/health`` reports the web server, which answers perfectly well while
+        the bot sits deaf beside it — so the uptime ping stays green and
+        nothing says otherwise.
+        """
+        seconds = (None if self._last_poll_ok is None
+                   else round(time.monotonic() - self._last_poll_ok, 1))
+        return {
+            "polling": bool(self._last_poll_ok is not None
+                            and seconds is not None and seconds < 120),
+            "seconds_since_last_poll": seconds,
+            "consecutive_failures": self._poll_failures,
+            "last_error": self._last_poll_error,
+            "authorized_chat_id_set": bool(self._authorized_chat_id),
+        }
 
     # ── Telegram API ──────────────────────────────────────────────────────────
 
@@ -322,7 +403,17 @@ class TelegramCommandBot:
             },
         )
         if r.status_code == 200:
+            self._last_poll_ok = time.monotonic()
+            self._poll_failures = 0
+            self._last_poll_error = ""
             return r.json().get("result", [])
+
+        # Everything below used to be `return []` — indistinguishable from a
+        # quiet chat, and the two most common causes are neither quiet nor
+        # transient: 409 means a second copy of the bot is polling the same
+        # token and the two are stealing each other's updates, and 401 means
+        # the token has been revoked.
+        self._note_poll_failure(f"HTTP {r.status_code}: {_api_reason(r)}")
         return []
 
     def _send(self, chat_id: int, text: str, reply_markup: Optional[dict] = None,

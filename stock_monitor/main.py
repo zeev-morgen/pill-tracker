@@ -38,6 +38,7 @@ from .dashboard import (
     set_chat,
     set_data_feed,
     set_news_monitor,
+    set_telegram_bot,
     update_price_cache,
 )
 from .data_feed import StockDataFeed, get_market_session
@@ -350,6 +351,9 @@ class StockMonitorApp:
         self.scheduler.start()
 
         if tg_bot is not None:
+            # Shared so /health and /api/diagnostics/telegram can report
+            # whether it is still receiving updates.
+            set_telegram_bot(tg_bot)
             asyncio.create_task(tg_bot.poll_loop())
             self._log.info("Telegram command bot active — send a ticker to your bot")
 

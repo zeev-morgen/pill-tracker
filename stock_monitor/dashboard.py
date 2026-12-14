@@ -78,6 +78,23 @@ def get_data_feed():
     return _data_feed
 
 
+_telegram_bot = None
+
+
+def set_telegram_bot(bot) -> None:
+    """Share the running bot, so its polling health can be reported.
+
+    The bot runs as a background task with no route of its own; without this,
+    "is it still receiving updates?" has no answer from outside the process.
+    """
+    global _telegram_bot
+    _telegram_bot = bot
+
+
+def get_telegram_bot():
+    return _telegram_bot
+
+
 _news_monitor = None
 
 
@@ -554,6 +571,25 @@ async def api_news(max_age_minutes: int = 60):
     except Exception as exc:
         logger.error("News snapshot failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=502, detail="שגיאה בשליפת החדשות") from exc
+
+
+@router.get("/api/diagnostics/telegram")
+async def api_telegram_diagnostics():
+    """Whether the bot is receiving updates, and the reason it is not.
+
+    The two causes worth naming are neither quiet nor transient: HTTP 409
+    means a second copy of the bot is polling the same token and the two are
+    stealing each other's updates, and 401 means the token was revoked. The
+    bot token is redacted out of anything reported here.
+    """
+    bot = get_telegram_bot()
+    if bot is None:
+        return JSONResponse({
+            "configured": False,
+            "reason": "הבוט לא פעיל בתהליך הזה — בדוק TELEGRAM_BOT_TOKEN "
+                      "ו-notifications.telegram.enabled.",
+        })
+    return JSONResponse({"configured": True, **bot.status()})
 
 
 @router.get("/api/diagnostics/email")
