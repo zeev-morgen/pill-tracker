@@ -28,6 +28,43 @@ def _usable(value) -> bool:
     return isinstance(value, (int, float)) and math.isfinite(value) and value != 0
 
 
+def bar_date(bar_time):
+    """The exchange-local date of the bar a quote was priced from, or None."""
+    if bar_time is None:
+        return None
+    try:
+        stamp = pd.Timestamp(bar_time)
+        if stamp.tz is None:
+            return None            # no timezone: cannot place it in a session
+        return stamp.tz_convert(NYSE_TZ).date()
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+def quote_is_current(data: Optional[Dict]) -> bool:
+    """Whether a quote describes *today's* trading, rather than last night's.
+
+    The intraday series both quote paths read spans two days, and they take
+    its newest non-empty bar. For a thinly traded symbol with no pre-market
+    print yet, that bar is the previous session's after-hours close — reported
+    with a current timestamp, because the timestamp records when we asked, not
+    when the price happened.
+
+    Alerting on that is how a watchlist produced "ANT fell 3.76% in the last 10
+    minutes" at 07:56 ET: two consecutive polls, one priced from last night's
+    close and one from the morning's first print, and the engine read the
+    overnight gap as a ten-minute move. A quote with no bar at all (the
+    regular session, where fast_info quotes live) counts as current; one whose
+    bar predates today does not.
+    """
+    if not data:
+        return False
+    when = bar_date(data.get("bar_time"))
+    if when is None:
+        return True
+    return when >= datetime.now(NYSE_TZ).date()
+
+
 def symbol_is_known(symbol: str) -> Optional[bool]:
     """Whether the data source recognises a symbol. None means "cannot tell".
 
@@ -207,11 +244,13 @@ class StockDataFeed:
             # fast_info.last_price == regular close during AH/pre sessions in
             # yfinance ≥ 1.0, so we pull the real prices from 5-min history.
             regular_close: Optional[float] = None
+            bar_time = None
             if session in ("after", "pre"):
                 ext = self._get_extended_prices(symbol)
                 if ext:
                     price         = ext["current_price"]   # real AH/pre price
                     regular_close = ext["regular_close"]   # 4PM close
+                    bar_time      = ext.get("bar_time")
                     if ext.get("prev_close"):
                         prev_close = ext["prev_close"]     # yesterday's close
 
@@ -253,6 +292,9 @@ class StockDataFeed:
                 "session":         session,
                 "currency":        quote_currency(symbol),
                 "timestamp":       datetime.now(NYSE_TZ),
+                # None during the regular session, where fast_info prices from
+                # the live quote rather than from a bar.
+                "bar_time":        bar_time,
             }
 
         except Exception as exc:
@@ -455,6 +497,11 @@ class StockDataFeed:
                 "current_price": current_price,
                 "regular_close": regular[-1] if regular else None,
                 "prev_close": regular[-2] if len(regular) >= 2 else None,
+                # When the bar this price came from was actually printed. The
+                # series spans two days, so "the newest bar" is not the same
+                # as "a bar from today": a thin ticker with no pre-market
+                # print yet prices from last night's after-hours close.
+                "bar_time": history.index[-1],
             }
 
         except Exception as exc:

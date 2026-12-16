@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+import pandas as pd
 import pytz
 
 from .config import AlertConfig, AppConfig, StockConfig
@@ -29,11 +30,38 @@ NYSE_TZ = pytz.timezone("America/New_York")
 
 # ── Domain objects ────────────────────────────────────────────────────────────
 
+#: How much wider than its window a rule's bar span may be before the two
+#: quotes are treated as describing different stretches of trading. One
+#: five-minute bar of tolerance, plus a poll interval: a window measured from
+#: bar edges is legitimately a few minutes wider than the window itself.
+_BAR_SPAN_SLACK = 10.0
+
+
+def _bar_span_minutes(first: "PricePoint", last: "PricePoint") -> Optional[float]:
+    """Minutes between the bars two observations were priced from.
+
+    None when either end does not know — during the regular session, where the
+    price comes from a live quote rather than a bar, there is nothing to check
+    and nothing to reject.
+    """
+    if first.bar_time is None or last.bar_time is None:
+        return None
+    try:
+        delta = pd.Timestamp(last.bar_time) - pd.Timestamp(first.bar_time)
+        return abs(delta.total_seconds()) / 60.0
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
 @dataclass
 class PricePoint:
-    timestamp: datetime
+    timestamp: datetime          # when we asked
     price: float
     volume: int
+    #: When the bar this price came from was printed, where the quote knew.
+    #: ``timestamp`` records the poll, so two polls ten minutes apart can carry
+    #: prices from last night and from this morning and look like a move.
+    bar_time: Optional[datetime] = None
 
 
 @dataclass
@@ -111,6 +139,7 @@ class AlertEngine:
                 timestamp=data["timestamp"],
                 price=data["price"],
                 volume=data["volume"],
+                bar_time=data.get("bar_time"),
             )
         )
 
@@ -160,6 +189,21 @@ class AlertEngine:
 
         base = window[0].price
         if base == 0:
+            return None
+
+        # The two prices must describe the same stretch of trading that the
+        # alert is about to claim. Where both ends know which bar they came
+        # from, a gap far wider than the window means the "move" is really the
+        # distance between two different sessions — last night's close against
+        # this morning's first print — which no amount of clock arithmetic on
+        # the poll times would reveal, since both polls happened just now.
+        span = _bar_span_minutes(window[0], window[-1])
+        if span is not None and span > alert.window_minutes + _BAR_SPAN_SLACK:
+            logger.info(
+                "%s: ignoring a %.2f%% change measured across %.0f minutes of bars "
+                "for a %d-minute rule — the quotes are from different sessions",
+                symbol, (price - base) / base * 100.0, span, alert.window_minutes,
+            )
             return None
 
         change_pct = (price - base) / base * 100.0

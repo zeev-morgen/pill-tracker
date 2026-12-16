@@ -41,7 +41,7 @@ from .dashboard import (
     set_telegram_bot,
     update_price_cache,
 )
-from .data_feed import StockDataFeed, get_market_session
+from .data_feed import StockDataFeed, get_market_session, quote_is_current
 from .earnings import EarningsMonitor
 from .news_monitor import NewsMonitor
 from .notifier import NotificationDispatcher
@@ -223,6 +223,19 @@ class StockMonitorApp:
                 )
 
                 update_price_cache(data)
+
+                # A quote priced from a previous session's bar is shown (the
+                # dashboard has its own lag banner) but never alerted on: the
+                # gap between last night's close and this morning's first
+                # print is not a move, and reporting it as one is how "ANT
+                # fell 3.76% in the last 10 minutes" reached the phone at
+                # 07:56 ET. See data_feed.quote_is_current.
+                if not quote_is_current(data):
+                    self._log.warning(
+                        "%s priced from a %s bar — skipping alert rules",
+                        symbol, data.get("bar_time"),
+                    )
+                    continue
 
                 for event in self.engine.evaluate(symbol, stock_cfg, data):
                     self.dispatcher.dispatch(event, session)
