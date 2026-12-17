@@ -1587,8 +1587,8 @@ _HTML = """<!DOCTYPE html>
 
 <main>
   <div class="tabs">
-    <button class="tab active" data-panel="live">מעקב חי</button>
-    <button class="tab" data-panel="portfolio">התיק שלי</button>
+    <button class="tab" data-panel="live">מעקב חי</button>
+    <button class="tab active" data-panel="portfolio">התיק שלי</button>
     <button class="tab" data-panel="chat">שיחה על התיק</button>
     <button class="tab" data-panel="journal">יומן מסחר</button>
     <button class="tab" data-panel="news">חדשות מתפרצות</button>
@@ -1597,7 +1597,7 @@ _HTML = """<!DOCTYPE html>
   </div>
 
   <!-- ═══ Live monitoring (original view) ═══ -->
-  <div id="panel-live" class="panel active">
+  <div id="panel-live" class="panel">
     <div class="card">
       <div class="card-title">מניות במעקב</div>
       <div id="watchlist-chips" class="chips"><span class="volume">טוען…</span></div>
@@ -1624,7 +1624,7 @@ _HTML = """<!DOCTYPE html>
   </div>
 
   <!-- ═══ Portfolio ═══ -->
-  <div id="panel-portfolio" class="panel">
+  <div id="panel-portfolio" class="panel active">
     <div class="card">
       <div class="card-title">הפוזיציות שלי</div>
       <div class="card-actions">
